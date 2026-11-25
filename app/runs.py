@@ -7,6 +7,7 @@ from psycopg import sql
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, Field
 
+from app import ghl
 from app.auth import require_api_key
 from app.db import connect
 
@@ -145,21 +146,71 @@ def update_step(run_id: UUID, step_name: StepName, body: StepUpdate) -> dict:
         raise HTTPException(422, detail={"code": "empty_update", "message": "Send at least one of status, external_id, error"})
     log.info("run_id=%s step=%s update=%s", run_id, step_name, body.model_dump(exclude_unset=True))
     with connect() as conn:
-        step = conn.execute(
-            "update run_steps set status = coalesce(%s, status), external_id = coalesce(%s, external_id),"
-            " last_error = coalesce(%s, last_error), attempts = attempts + %s"
-            " where run_id = %s and step_name = %s returning id",
-            # attempts counts finished tries (succeeded or failed).
-            (body.status, body.external_id, body.error, int(body.status in ("succeeded", "failed")), run_id, step_name),
-        ).fetchone()
-        if step is None:
+        if not _record_step(conn, run_id, step_name, body.status, body.external_id, body.error):
             raise _not_found(run_id)  # every run gets all step rows at creation
-        if body.external_id and step_name in CLIENT_ID_COLUMN:
-            conn.execute(
-                sql.SQL("update clients set {} = %s where id = (select client_id from onboarding_runs where id = %s)").format(
-                    sql.Identifier(CLIENT_ID_COLUMN[step_name])
-                ),
-                (body.external_id, run_id),
-            )
-        _sync_run_status(conn, run_id)
         return fetch_run(conn, run_id)
+
+
+@router.post("/{run_id}/steps/create-ghl-account")
+def create_ghl_account(run_id: UUID) -> dict:
+    """Create the GHL sub-account once per run. Repeat calls return the stored ID without calling GHL."""
+    step_name = "create-ghl-account"
+    with connect() as conn:
+        step = _lock_ghl_step(conn, run_id)
+        if step is None:
+            raise _not_found(run_id)
+        if step["status"] in ("succeeded", "skipped"):
+            log.info("run_id=%s step=%s already done, external_id=%s", run_id, step_name, step["external_id"])
+            return fetch_run(conn, run_id)
+        # Record the step before calling GHL, so a crash mid-call still shows where things stand.
+        _record_step(conn, run_id, step_name, "running")
+        conn.commit()
+
+        # Lock again for the call: a concurrent call for this run waits here, then sees "succeeded".
+        step = _lock_ghl_step(conn, run_id)
+        if step["status"] in ("succeeded", "skipped"):
+            return fetch_run(conn, run_id)
+        try:
+            location_id = ghl.create_location(step["client_name"], run_id)
+        except ghl.GhlError as e:
+            _record_step(conn, run_id, step_name, "failed", error=f"{e.code}: {e.message}")
+            conn.commit()  # keep the failure; raising below would otherwise roll it back
+            if e.retry_after is not None:
+                raise HTTPException(
+                    503, detail={"code": e.code, "message": e.message}, headers={"Retry-After": str(e.retry_after)}
+                )
+            raise HTTPException(422, detail={"code": e.code, "message": e.message})
+        _record_step(conn, run_id, step_name, "succeeded", external_id=location_id)
+        log.info("run_id=%s step=%s created location %s", run_id, step_name, location_id)
+        return fetch_run(conn, run_id)
+
+
+def _lock_ghl_step(conn, run_id: UUID) -> dict | None:
+    return conn.execute(
+        "select s.status, s.external_id, c.name as client_name from run_steps s"
+        " join onboarding_runs r on r.id = s.run_id join clients c on c.id = r.client_id"
+        " where s.run_id = %s and s.step_name = 'create-ghl-account' for update of s",
+        (run_id,),
+    ).fetchone()
+
+
+def _record_step(conn, run_id: UUID, step_name: str, status=None, external_id=None, error=None) -> bool:
+    """Update a step, copy its external ID onto the client, re-derive the run status. False if no such step."""
+    step = conn.execute(
+        "update run_steps set status = coalesce(%s, status), external_id = coalesce(%s, external_id),"
+        " last_error = coalesce(%s, last_error), attempts = attempts + %s"
+        " where run_id = %s and step_name = %s returning id",
+        # attempts counts finished tries (succeeded or failed).
+        (status, external_id, error, int(status in ("succeeded", "failed")), run_id, step_name),
+    ).fetchone()
+    if step is None:
+        return False
+    if external_id and step_name in CLIENT_ID_COLUMN:
+        conn.execute(
+            sql.SQL("update clients set {} = %s where id = (select client_id from onboarding_runs where id = %s)").format(
+                sql.Identifier(CLIENT_ID_COLUMN[step_name])
+            ),
+            (external_id, run_id),
+        )
+    _sync_run_status(conn, run_id)
+    return True
