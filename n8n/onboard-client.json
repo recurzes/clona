@@ -1,0 +1,431 @@
+{
+  "name": "clona - onboard client",
+  "nodes": [
+    {
+      "parameters": {
+        "events": ["checkout.session.completed"]
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000001",
+      "name": "Stripe Trigger",
+      "type": "n8n-nodes-base.stripeTrigger",
+      "typeVersion": 1,
+      "position": [0, 300],
+      "webhookId": "c1a0d000-0000-4000-9000-000000000001"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            { "id": "c1a0d000-0000-4000-a000-000000000001", "name": "apiBaseUrl", "value": "https://clona-api.example.com", "type": "string" },
+            { "id": "c1a0d000-0000-4000-a000-000000000002", "name": "n8nBaseUrl", "value": "https://n8n.example.com", "type": "string" },
+            { "id": "c1a0d000-0000-4000-a000-000000000003", "name": "clickupSpaceId", "value": "SET_ME", "type": "string" },
+            { "id": "c1a0d000-0000-4000-a000-000000000004", "name": "clickupFolderTemplateId", "value": "SET_ME", "type": "string" },
+            { "id": "c1a0d000-0000-4000-a000-000000000005", "name": "driveParentFolderId", "value": "root", "type": "string" },
+            { "id": "c1a0d000-0000-4000-a000-000000000006", "name": "slackChannelId", "value": "SET_ME", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.apiBaseUrl }}/runs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  stripe_event_id: $json.id,\n  name: $json.data.object.customer_details.name || $json.data.object.customer_details.email,\n  email: $json.data.object.customer_details.email,\n  stripe_customer_id: $json.data.object.customer,\n  plan: $json.data.object.metadata.plan\n}) }}",
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000003",
+      "name": "Create run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 1 },
+          "conditions": [
+            {
+              "id": "c1a0d000-0000-4000-b000-000000000001",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "succeeded",
+              "operator": { "type": "string", "operation": "notEquals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000004",
+      "name": "Not onboarded yet?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.apiBaseUrl }}/runs/{{ $('Create run').first().json.id }}/steps/create-ghl-account",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": { "response": { "fullResponse": true, "neverError": true } },
+          "timeout": 30000
+        }
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000005",
+      "name": "Create GHL sub-account",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 280],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 3 tries in all. Retry timeouts, 429 and 503 with growing waits; anything else (422 included) fails now.\nconst MAX_TRIES = 3;\nconst res = $input.first().json;\nconst tries = $runIndex + 1;\nconst status = res.statusCode; // undefined when the request itself failed (timeout, network)\n\nif (status >= 200 && status < 300) return [{ json: { retry: false, run: res.body } }];\n\nconst reason = status === undefined ? (res.error?.message ?? 'request failed') : `${status} ${JSON.stringify(res.body)}`;\nconst retryable = status === undefined || status === 429 || status === 503;\nif (!retryable || tries >= MAX_TRIES) {\n  throw new Error(`create-ghl-account failed after ${tries} ${tries === 1 ? 'try' : 'tries'}: ${reason}`);\n}\n\n// Honour the API's Retry-After, but grow at least 5s, 10s; cap at 60s.\nconst retryAfter = Number(res.headers?.['retry-after']) || 0;\nconst wait = Math.min(Math.max(retryAfter, 5 * 2 ** $runIndex), 60);\nreturn [{ json: { retry: true, wait } }];\n"
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000006",
+      "name": "Check GHL result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 280]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 1 },
+          "conditions": [
+            {
+              "id": "c1a0d000-0000-4000-b000-000000000002",
+              "leftValue": "={{ $json.retry }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000007",
+      "name": "Retry GHL?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1320, 280]
+    },
+    {
+      "parameters": {
+        "amount": "={{ $json.wait }}",
+        "unit": "seconds"
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000008",
+      "name": "Wait before GHL retry",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1100, 480],
+      "webhookId": "c1a0d000-0000-4000-9000-000000000008"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 1 },
+          "conditions": [
+            {
+              "id": "c1a0d000-0000-4000-b000-000000000003",
+              "leftValue": "={{ $('Create run').first().json.steps.find(s => s.step_name === 'create-clickup-project').status }}",
+              "rightValue": "succeeded",
+              "operator": { "type": "string", "operation": "notEquals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000009",
+      "name": "ClickUp not done?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1540, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.clickup.com/api/v2/space/{{ $('Config').first().json.clickupSpaceId }}/folder_template/{{ $('Config').first().json.clickupFolderTemplateId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "clickUpApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $('Create run').first().json.client.name }) }}",
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000010",
+      "name": "Create ClickUp folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, 200]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Config').first().json.apiBaseUrl }}/runs/{{ $('Create run').first().json.id }}/steps/create-clickup-project",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'succeeded', external_id: String($json.id) }) }}",
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000011",
+      "name": "Record ClickUp step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1980, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 1 },
+          "conditions": [
+            {
+              "id": "c1a0d000-0000-4000-b000-000000000004",
+              "leftValue": "={{ $('Create run').first().json.steps.find(s => s.step_name === 'create-drive-folder').status }}",
+              "rightValue": "succeeded",
+              "operator": { "type": "string", "operation": "notEquals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000012",
+      "name": "Drive not done?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2200, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 1 },
+          "conditions": [
+            {
+              "id": "c1a0d000-0000-4000-b000-000000000005",
+              "leftValue": "={{ !!$('Create run').first().json.steps.find(s => s.step_name === 'create-drive-folder').external_id }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000013",
+      "name": "Drive folder exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2420, 200]
+    },
+    {
+      "parameters": {
+        "resource": "folder",
+        "name": "={{ $('Create run').first().json.client.name }}",
+        "driveId": { "__rl": true, "mode": "list", "value": "My Drive" },
+        "folderId": { "__rl": true, "mode": "id", "value": "={{ $('Config').first().json.driveParentFolderId }}" },
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000014",
+      "name": "Create Drive folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [2640, 300]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Config').first().json.apiBaseUrl }}/runs/{{ $('Create run').first().json.id }}/steps/create-drive-folder",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'running', external_id: $json.id }) }}",
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000015",
+      "name": "Save Drive folder ID",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2860, 300]
+    },
+    {
+      "parameters": {
+        "resource": "folder",
+        "operation": "share",
+        "folderNoRootId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Create Drive folder').isExecuted ? $('Create Drive folder').first().json.id : $('Create run').first().json.steps.find(s => s.step_name === 'create-drive-folder').external_id }}"
+        },
+        "permissionsUi": {
+          "permissionsValues": {
+            "role": "writer",
+            "type": "user",
+            "emailAddress": "={{ $('Create run').first().json.client.email }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000016",
+      "name": "Share Drive folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [3080, 200]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Config').first().json.apiBaseUrl }}/runs/{{ $('Create run').first().json.id }}/steps/create-drive-folder",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'succeeded' }) }}",
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000017",
+      "name": "Record Drive step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3300, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 1 },
+          "conditions": [
+            {
+              "id": "c1a0d000-0000-4000-b000-000000000006",
+              "leftValue": "={{ $('Create run').first().json.steps.find(s => s.step_name === 'send-welcome-email').status }}",
+              "rightValue": "succeeded",
+              "operator": { "type": "string", "operation": "notEquals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000018",
+      "name": "Welcome not sent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [3520, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Create run').first().json.client.email }}",
+        "subject": "=Welcome aboard, {{ $('Create run').first().json.client.name }}",
+        "emailType": "html",
+        "message": "=<p>Hi {{ $('Create run').first().json.client.name }},</p>\n<p>Thanks for signing up. Your workspace is ready, and we've shared a Google Drive folder with you at this address.</p>\n<p>Over the next few days you'll get a few short emails to help you get started.</p>",
+        "options": { "appendAttribution": false }
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000019",
+      "name": "Send welcome email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [3740, 200],
+      "webhookId": "c1a0d000-0000-4000-9000-000000000019"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Config').first().json.apiBaseUrl }}/runs/{{ $('Create run').first().json.id }}/steps/send-welcome-email",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'succeeded', external_id: $json.id }) }}",
+        "options": {}
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000020",
+      "name": "Record welcome step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3960, 200]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": { "__rl": true, "mode": "id", "value": "={{ $('Config').first().json.slackChannelId }}" },
+        "text": "=:white_check_mark: Client onboarded: {{ $('Create run').first().json.client.name }}\nRun: `{{ $('Create run').first().json.id }}`\n{{ $('Config').first().json.n8nBaseUrl }}/workflow/{{ $workflow.id }}/executions/{{ $execution.id }}",
+        "otherOptions": { "includeLinkToWorkflow": false }
+      },
+      "id": "c1a0d000-0000-4000-8000-000000000021",
+      "name": "Post success to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [4180, 300],
+      "webhookId": "c1a0d000-0000-4000-9000-000000000021"
+    }
+  ],
+  "connections": {
+    "Stripe Trigger": { "main": [[{ "node": "Config", "type": "main", "index": 0 }]] },
+    "Config": { "main": [[{ "node": "Create run", "type": "main", "index": 0 }]] },
+    "Create run": { "main": [[{ "node": "Not onboarded yet?", "type": "main", "index": 0 }]] },
+    "Not onboarded yet?": { "main": [[{ "node": "Create GHL sub-account", "type": "main", "index": 0 }], []] },
+    "Create GHL sub-account": { "main": [[{ "node": "Check GHL result", "type": "main", "index": 0 }]] },
+    "Check GHL result": { "main": [[{ "node": "Retry GHL?", "type": "main", "index": 0 }]] },
+    "Retry GHL?": {
+      "main": [
+        [{ "node": "Wait before GHL retry", "type": "main", "index": 0 }],
+        [{ "node": "ClickUp not done?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Wait before GHL retry": { "main": [[{ "node": "Create GHL sub-account", "type": "main", "index": 0 }]] },
+    "ClickUp not done?": {
+      "main": [
+        [{ "node": "Create ClickUp folder", "type": "main", "index": 0 }],
+        [{ "node": "Drive not done?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create ClickUp folder": { "main": [[{ "node": "Record ClickUp step", "type": "main", "index": 0 }]] },
+    "Record ClickUp step": { "main": [[{ "node": "Drive not done?", "type": "main", "index": 0 }]] },
+    "Drive not done?": {
+      "main": [
+        [{ "node": "Drive folder exists?", "type": "main", "index": 0 }],
+        [{ "node": "Welcome not sent?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Drive folder exists?": {
+      "main": [
+        [{ "node": "Share Drive folder", "type": "main", "index": 0 }],
+        [{ "node": "Create Drive folder", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create Drive folder": { "main": [[{ "node": "Save Drive folder ID", "type": "main", "index": 0 }]] },
+    "Save Drive folder ID": { "main": [[{ "node": "Share Drive folder", "type": "main", "index": 0 }]] },
+    "Share Drive folder": { "main": [[{ "node": "Record Drive step", "type": "main", "index": 0 }]] },
+    "Record Drive step": { "main": [[{ "node": "Welcome not sent?", "type": "main", "index": 0 }]] },
+    "Welcome not sent?": {
+      "main": [
+        [{ "node": "Send welcome email", "type": "main", "index": 0 }],
+        [{ "node": "Post success to Slack", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send welcome email": { "main": [[{ "node": "Record welcome step", "type": "main", "index": 0 }]] },
+    "Record welcome step": { "main": [[{ "node": "Post success to Slack", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}
