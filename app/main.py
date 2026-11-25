@@ -7,6 +7,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import app.auth  # noqa: F401  fails at startup if API_KEY is missing
 from app.runs import router as runs_router
+from app.status import router as status_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -41,3 +42,4 @@ def health() -> dict:
 
 
 app.include_router(runs_router)
+app.include_router(status_router)

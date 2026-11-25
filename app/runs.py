@@ -2,7 +2,7 @@ import logging
 from typing import Literal, get_args
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from psycopg import sql
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, Field
@@ -126,6 +126,24 @@ def create_run(body: RunCreate, response: Response) -> dict:
             response.status_code = 200
         log.info("run_id=%s stripe_event_id=%s created=%s", run_id, body.stripe_event_id, created)
         return fetch_run(conn, run_id)
+
+
+def list_runs(conn, limit: int) -> list[dict]:
+    """Newest runs first, with their client. Used by GET /runs and the status page."""
+    return conn.execute(
+        "select r.id, r.status, r.error, r.started_at, r.finished_at, r.stripe_event_id,"
+        " c.name as client_name, c.email as client_email"
+        " from onboarding_runs r join clients c on c.id = r.client_id"
+        " order by r.started_at desc, r.id limit %s",
+        (limit,),
+    ).fetchall()
+
+
+@router.get("")
+def get_runs(limit: int = Query(50, ge=1, le=200)) -> list[dict]:
+    """Recent runs for the status page, newest first."""
+    with connect() as conn:
+        return list_runs(conn, limit)
 
 
 @router.get("/{run_id}")
