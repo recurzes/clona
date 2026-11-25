@@ -1,0 +1,177 @@
+{
+  "name": "clona - error alert",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "e2a0d000-0000-4000-8000-000000000001",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            { "id": "e2a0d000-0000-4000-a000-000000000001", "name": "apiBaseUrl", "value": "https://clona-api.example.com", "type": "string" },
+            { "id": "e2a0d000-0000-4000-a000-000000000002", "name": "n8nBaseUrl", "value": "https://n8n.example.com", "type": "string" },
+            { "id": "e2a0d000-0000-4000-a000-000000000003", "name": "slackChannelId", "value": "SET_ME", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "e2a0d000-0000-4000-8000-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.n8nBaseUrl }}/api/v1/executions/{{ $json.execution.id }}?includeData=true",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "e2a0d000-0000-4000-8000-000000000003",
+      "name": "Get failed execution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The Error Trigger doesn't carry the failed run's data, so read the run ID from the saved execution.\nconst failed = $('Error Trigger').first().json;\nconst cfg = $('Config').first().json;\nconst created = $json.data?.resultData?.runData?.['Create run']?.[0]?.data?.main?.[0]?.[0]?.json;\nreturn [{ json: {\n  runId: created?.id ?? null,\n  lastNode: failed.execution.lastNodeExecuted,\n  error: `${failed.execution.lastNodeExecuted}: ${failed.execution.error?.message ?? 'unknown error'}`,\n  executionUrl: `${cfg.n8nBaseUrl}/workflow/${failed.workflow.id}/executions/${failed.execution.id}`,\n} }];\n"
+      },
+      "id": "e2a0d000-0000-4000-8000-000000000004",
+      "name": "Find run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 1 },
+          "conditions": [
+            {
+              "id": "e2a0d000-0000-4000-b000-000000000001",
+              "leftValue": "={{ !!$json.runId }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e2a0d000-0000-4000-8000-000000000005",
+      "name": "Run created?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Config').first().json.apiBaseUrl }}/runs/{{ $json.runId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "e2a0d000-0000-4000-8000-000000000006",
+      "name": "Get run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Steps run in order, so the failed one is the first that isn't done.\nconst run = $json;\nconst step = run.steps.find(s => !['succeeded', 'skipped'].includes(s.status));\nreturn [{ json: {\n  step: step?.step_name ?? null,\n  alreadyFailed: step?.status === 'failed', // the GHL endpoint records its own failures\n  clientName: run.client.name,\n} }];\n"
+      },
+      "id": "e2a0d000-0000-4000-8000-000000000007",
+      "name": "Find failed step",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 1 },
+          "conditions": [
+            {
+              "id": "e2a0d000-0000-4000-b000-000000000002",
+              "leftValue": "={{ !!$json.step && !$json.alreadyFailed }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e2a0d000-0000-4000-8000-000000000008",
+      "name": "Mark step failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1540, 200]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Config').first().json.apiBaseUrl }}/runs/{{ $('Find run').first().json.runId }}/steps/{{ $json.step }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'failed', error: $('Find run').first().json.error }) }}",
+        "options": {}
+      },
+      "id": "e2a0d000-0000-4000-8000-000000000009",
+      "name": "Mark step failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, 100]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": { "__rl": true, "mode": "id", "value": "={{ $('Config').first().json.slackChannelId }}" },
+        "text": "=:rotating_light: Onboarding failed: {{ $('Find failed step').isExecuted ? $('Find failed step').first().json.clientName : 'run not created' }}\nStep: {{ ($('Find failed step').isExecuted && $('Find failed step').first().json.step) || 'none (failed at ' + $('Find run').first().json.lastNode + ')' }}\nRun: `{{ $('Find run').first().json.runId || 'not created' }}`\nError: {{ $('Find run').first().json.error }}\n{{ $('Find run').first().json.executionUrl }}\nFix the cause, then resend the Stripe event to resume. Rollback is manual.",
+        "otherOptions": { "includeLinkToWorkflow": false }
+      },
+      "id": "e2a0d000-0000-4000-8000-000000000010",
+      "name": "Alert Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1980, 300],
+      "webhookId": "e2a0d000-0000-4000-9000-000000000010"
+    }
+  ],
+  "connections": {
+    "Error Trigger": { "main": [[{ "node": "Config", "type": "main", "index": 0 }]] },
+    "Config": { "main": [[{ "node": "Get failed execution", "type": "main", "index": 0 }]] },
+    "Get failed execution": { "main": [[{ "node": "Find run", "type": "main", "index": 0 }]] },
+    "Find run": { "main": [[{ "node": "Run created?", "type": "main", "index": 0 }]] },
+    "Run created?": {
+      "main": [
+        [{ "node": "Get run", "type": "main", "index": 0 }],
+        [{ "node": "Alert Slack", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get run": { "main": [[{ "node": "Find failed step", "type": "main", "index": 0 }]] },
+    "Find failed step": { "main": [[{ "node": "Mark step failed?", "type": "main", "index": 0 }]] },
+    "Mark step failed?": {
+      "main": [
+        [{ "node": "Mark step failed", "type": "main", "index": 0 }],
+        [{ "node": "Alert Slack", "type": "main", "index": 0 }]
+      ]
+    },
+    "Mark step failed": { "main": [[{ "node": "Alert Slack", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}
