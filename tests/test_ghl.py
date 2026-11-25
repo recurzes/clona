@@ -106,6 +106,38 @@ def test_client_errors_are_not_retryable(live, status):
     assert "companyId is required" in e.value.message  # GHL's reason reaches the step's last_error
 
 
+def test_mock_delete_makes_no_network_call(monkeypatch):
+    monkeypatch.setattr(ghl.urllib.request, "urlopen", lambda *a, **k: pytest.fail("network call in mock mode"))
+    ghl.delete_location("mock_abc", "run-1")
+
+
+def test_live_delete_sends_documented_request(live):
+    live.result = {"success": True}
+    ghl.delete_location("loc/1", "run-1")
+    req, timeout = live[0]
+    assert req.get_method() == "DELETE"
+    assert req.full_url == "https://services.leadconnectorhq.com/locations/loc%2F1?deleteTwilioAccount=false"
+    assert req.data is None
+    assert req.get_header("Authorization") == "Bearer fake-ghl-token"
+    assert timeout == ghl.TIMEOUT_SECONDS
+
+
+def test_live_delete_accepts_empty_response(live, monkeypatch):
+    monkeypatch.setattr(ghl.urllib.request, "urlopen", lambda req, timeout: FakeResponse(b""))
+    ghl.delete_location("loc_1", "run-1")
+
+
+def test_delete_errors_use_the_same_mapping(live):
+    live.result = http_error(403, body=b'{"message": "scope missing"}')
+    with pytest.raises(ghl.GhlError) as e:
+        ghl.delete_location("loc_1", "run-1")
+    assert (e.value.code, e.value.retry_after) == ("ghl_rejected", None)
+    live.result = http_error(429)
+    with pytest.raises(ghl.GhlError) as e:
+        ghl.delete_location("loc_1", "run-1")
+    assert e.value.retry_after == 10
+
+
 def test_token_never_logged(live, caplog):
     live.result = http_error(401)
     with pytest.raises(ghl.GhlError):

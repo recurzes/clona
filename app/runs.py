@@ -175,14 +175,51 @@ def create_ghl_account(run_id: UUID) -> dict:
         except ghl.GhlError as e:
             _record_step(conn, run_id, step_name, "failed", error=f"{e.code}: {e.message}")
             conn.commit()  # keep the failure; raising below would otherwise roll it back
-            if e.retry_after is not None:
-                raise HTTPException(
-                    503, detail={"code": e.code, "message": e.message}, headers={"Retry-After": str(e.retry_after)}
-                )
-            raise HTTPException(422, detail={"code": e.code, "message": e.message})
+            raise _ghl_http_error(e)
         _record_step(conn, run_id, step_name, "succeeded", external_id=location_id)
         log.info("run_id=%s step=%s created location %s", run_id, step_name, location_id)
         return fetch_run(conn, run_id)
+
+
+@router.post("/{run_id}/rollback")
+def rollback(run_id: UUID) -> dict:
+    """Mark the run rolled_back, delete its GHL sub-account, and return the ClickUp/Drive IDs n8n must undo.
+
+    Safe to call twice: steps already rolled_back, or that never got an external ID, are skipped.
+    """
+    with connect() as conn:
+        # Row lock: two rollbacks at once run one after the other, so the second sees rolled_back steps.
+        if conn.execute("select id from onboarding_runs where id = %s for update", (run_id,)).fetchone() is None:
+            raise _not_found(run_id)
+        # Set first, so later step reports (n8n's rolled_back PATCHes) don't re-derive the run status.
+        conn.execute("update onboarding_runs set status = 'rolled_back', finished_at = now() where id = %s", (run_id,))
+        steps = {
+            s["step_name"]: s
+            for s in conn.execute("select step_name, status, external_id from run_steps where run_id = %s", (run_id,))
+        }
+        undone = []
+        ghl_step = steps["create-ghl-account"]
+        if ghl_step["external_id"] and ghl_step["status"] != "rolled_back":
+            try:
+                ghl.delete_location(ghl_step["external_id"], run_id)
+            except ghl.GhlError as e:
+                raise _ghl_http_error(e)  # rolls the transaction back: run and step stay as they were
+            _record_step(conn, run_id, "create-ghl-account", "rolled_back")
+            undone.append("create-ghl-account")
+        # The welcome email can't be unsent, so it isn't listed.
+        to_undo = {
+            name: steps[name]["external_id"] if steps[name]["status"] != "rolled_back" else None
+            for name in ("create-clickup-project", "create-drive-folder")
+        }
+        log.info("run_id=%s rollback undone=%s to_undo=%s", run_id, undone, to_undo)
+        return {**fetch_run(conn, run_id), "undone": undone, "to_undo": to_undo}
+
+
+def _ghl_http_error(e: ghl.GhlError) -> HTTPException:
+    """Retryable GHL failures -> 503 + Retry-After; everything else -> 422 (never retried)."""
+    if e.retry_after is not None:
+        return HTTPException(503, detail={"code": e.code, "message": e.message}, headers={"Retry-After": str(e.retry_after)})
+    return HTTPException(422, detail={"code": e.code, "message": e.message})
 
 
 def _lock_ghl_step(conn, run_id: UUID) -> dict | None:
