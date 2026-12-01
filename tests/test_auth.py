@@ -7,7 +7,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.auth import require_api_key
+from app.auth import require_api_key, require_status_password
 from app.main import app, http_error
 
 # No protected routes exist yet in Phase A, so test the dependency on a throwaway app.
@@ -46,12 +46,14 @@ def test_right_key_passes():
     assert res.status_code == 200
 
 
-def test_every_route_except_health_requires_api_key():
+def test_every_route_except_health_requires_auth():
     # Guard for later phases: a new route without the dependency fails here.
+    # /status is for browsers, so it uses the status password instead of the API key.
     for route in app.routes:
         if isinstance(route, APIRoute) and route.path != "/health":
             calls = [d.call for d in route.dependant.dependencies]
-            assert require_api_key in calls, f"{route.path} is missing require_api_key"
+            expected = require_status_password if route.path == "/status" else require_api_key
+            assert expected in calls, f"{route.path} is missing {expected.__name__}"
 
 
 def test_startup_fails_without_api_key():
