@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -53,6 +54,15 @@ def create_location(name: str, run_id) -> str:
     return data["id"]
 
 
+def delete_location(location_id: str, run_id) -> None:
+    """Delete a sub-account (rollback). Needs the locations.internal-access-only scope in live mode."""
+    if MODE == "mock":
+        log.info("run_id=%s ghl mock delete_location %s", run_id, location_id)
+        return
+    path = f"/locations/{urllib.parse.quote(location_id, safe='')}?deleteTwilioAccount=false"
+    _request("DELETE", path, None, run_id)
+
+
 def _rate_limit_wait(headers) -> int:
     """Seconds to wait after a 429. GHL sends no Retry-After; its docs say use these headers."""
     if headers.get("X-RateLimit-Daily-Remaining") == "0":
@@ -63,11 +73,11 @@ def _rate_limit_wait(headers) -> int:
     return 10  # the burst window is 10 seconds
 
 
-def _request(method: str, path: str, body: dict, run_id) -> dict:
+def _request(method: str, path: str, body: dict | None, run_id) -> dict:
     req = urllib.request.Request(
         BASE_URL + path,
         method=method,
-        data=json.dumps(body).encode(),
+        data=None if body is None else json.dumps(body).encode(),
         headers={
             "Authorization": f"Bearer {TOKEN}",
             "Version": API_VERSION,
@@ -80,7 +90,8 @@ def _request(method: str, path: str, body: dict, run_id) -> dict:
     log.info("run_id=%s ghl %s %s", run_id, method, path)
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as res:
-            return json.load(res)
+            raw = res.read()
+            return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:  # subclass of URLError, so it must come first
         detail = e.read().decode(errors="replace")[:500]
         log.warning("run_id=%s ghl %s %s -> %s %s", run_id, method, path, e.code, detail)

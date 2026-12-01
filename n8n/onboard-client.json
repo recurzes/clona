@@ -61,6 +61,12 @@
               "leftValue": "={{ $json.status }}",
               "rightValue": "succeeded",
               "operator": { "type": "string", "operation": "notEquals" }
+            },
+            {
+              "id": "c1a0d000-0000-4000-b000-000000000007",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "rolled_back",
+              "operator": { "type": "string", "operation": "notEquals" }
             }
           ],
           "combinator": "and"
