@@ -11,6 +11,7 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 # Must be set before the app is imported. DATABASE_URL is always overridden so
 # tests can never touch a real database.
 os.environ.setdefault("API_KEY", "test-key")
+os.environ["GHL_MODE"] = "mock"  # tests that need live mode patch app.ghl and urlopen
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL or "postgresql://unused@localhost/unused"
 
 MIGRATIONS = sorted((Path(__file__).parent.parent / "supabase" / "migrations").glob("*.sql"))
